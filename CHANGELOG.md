@@ -148,6 +148,8 @@ steps and the checksums for each version.
 
 ### Changed
 
+- Multi-finger taps changed: three fingers toggle the on-screen keyboard, four or more open the stream menu. A quick tap no longer disturbs a pinch in progress, and slow presses stay ordinary touches.
+
 - **The Starwire wordmark** on the games screen is a little bigger. Beside a long PC name it
   shrinks to make room, back to the size it was before, or further if the name would still reach
   it. It stays the same size on screens under 360 dp wide, like a Galaxy Z Fold's cover screen.

@@ -107,7 +107,7 @@ public class GameMenuShowsWholeTest {
         background = game.findViewById(R.id.backgroundTouchView);
         menu = game.findViewById(R.id.overlayMenuView);
         // Well past the start of Robolectric's clock, so a finger lifted isn't taken for the end
-        // of a 3-finger tap, which Game times from 0 until there has been one
+        // of a multi-finger tap, which Game times from 0 until there has been one
         advance(5000);
         assertEquals("the floating button is off", View.GONE,
                 game.findViewById(R.id.floatingMenuButton).getVisibility());
@@ -263,21 +263,24 @@ public class GameMenuShowsWholeTest {
     }
 
     @Test
-    public void theThreeFingerTapShowsTheWholeMenu() {
-        // Three fingers down one after another, and up again 100 ms after the third went down
+    public void theFourFingerTapShowsTheWholeMenu() {
+        // Four fingers down one after another, and up again 100 ms after the last went down
         openStreamScreen(null);
         float y = middleY();
-        float[] one = {0, background.getWidth() * 0.3f, y};
-        float[] two = {1, background.getWidth() * 0.5f, y};
-        float[] three = {2, background.getWidth() * 0.7f, y};
+        float[] one = {0, background.getWidth() * 0.2f, y};
+        float[] two = {1, background.getWidth() * 0.4f, y};
+        float[] three = {2, background.getWidth() * 0.6f, y};
+        float[] four = {3, background.getWidth() * 0.8f, y};
         fingers(MotionEvent.ACTION_DOWN, one);
         fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 1), one, two);
         fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 2), one, two, three);
+        fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 3), one, two, three, four);
         advance(100);
+        fingers(pointer(MotionEvent.ACTION_POINTER_UP, 3), one, two, three, four);
         fingers(pointer(MotionEvent.ACTION_POINTER_UP, 2), one, two, three);
         fingers(pointer(MotionEvent.ACTION_POINTER_UP, 1), one, two);
         fingers(MotionEvent.ACTION_UP, one);
-        assertTheWholeMenuShows("the three-finger tap");
+        assertTheWholeMenuShows("the four-finger tap");
     }
 
     @Test
