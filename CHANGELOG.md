@@ -17,6 +17,8 @@ steps and the checksums for each version.
 
 ### Added
 
+- Host cursor tracking. With the `cursord` companion running on the host Mac (see `macos/cursord`), the drawn stream cursor follows the real cursor position reported over the network rather than an estimate: no jump on the first movement, exact tracking in any mouse mode, and correction when something else moves the cursor on the host. Without the companion nothing changes.
+
 - **A Brightness item in the stream menu,** which opens the brightness slider. A controller moves
   it in 5% steps, and A, B or Back closes it. It isn't shown on Android TV. From Moonlight X.
   Checked by tests, and tried in a stream on my RedMagic Astra tablet with a debug build of 0.3.0

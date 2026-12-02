@@ -32,6 +32,7 @@ import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
+import com.limelight.binding.input.HostCursorReporter;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -241,6 +242,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // drawn cursor can read the same value: what you see is exactly what the host was sent.
     private float absMousePosX = 0.5f;
     private float absMousePosY = 0.5f;
+    private HostCursorReporter hostCursorReporter;
 
     // Floating menu button (from Artemide): tap opens the overlay menu, drag moves it, and
     // FloatingButton remembers where it was dragged
@@ -562,6 +564,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
+
+        // Ask the host's cursord for the real cursor position. When it answers, the
+        // drawn cursor tracks the truth instead of an estimate; when it doesn't,
+        // everything falls back to input-driven tracking on its own.
+        hostCursorReporter = new HostCursorReporter(host, (x, y) ->
+                runOnUiThread(() -> setAbsMousePosition(x, y, 1.0f, 1.0f)));
+        hostCursorReporter.start();
         int httpsPort = Game.this.getIntent().getIntExtra(EXTRA_HTTPS_PORT, 0); // 0 is treated as unknown
         String uniqueId = Game.this.getIntent().getStringExtra(EXTRA_UNIQUEID);
         boolean appSupportsHdr = Game.this.getIntent().getBooleanExtra(EXTRA_APP_HDR, false);
@@ -1427,6 +1436,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (hostCursorReporter != null) {
+            hostCursorReporter.stop();
+        }
         stopMicrophoneCapture();
         stopUsbSharing(UsbShareTunnel.END_CLOSING);
         super.onDestroy();
