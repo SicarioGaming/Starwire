@@ -108,4 +108,57 @@ public class GameRulesTest {
                     true, Game.MOUSE_MODE_DISABLED, action, 3));
         }
     }
+
+    @Test
+    public void mouseDeltasMoveThePositionInProportionToTheReference() {
+        // A delta of half the reference width moves the cursor half way across the stream,
+        // whatever the units; smaller references make the same delta count for more
+        assertEquals(0.75f, Game.mousePositionAfterDelta(0.5f, 250, 1000), 0.0001f);
+        assertEquals(0.6f, Game.mousePositionAfterDelta(0.5f, 100, 1000), 0.0001f);
+        assertEquals(0.7f, Game.mousePositionAfterDelta(0.5f, 100, 500), 0.0001f);
+        assertEquals(0.4f, Game.mousePositionAfterDelta(0.5f, -100, 1000), 0.0001f);
+    }
+
+    @Test
+    public void mousePositionsClampAtTheStreamEdges() {
+        // Deltas past an edge are spent, not saved up: the cursor waits at the edge, and the
+        // next delta back starts from it. Since the host is sent the same clamped position,
+        // the drawn cursor and the host's stay together at the edges too.
+        assertEquals(1f, Game.mousePositionAfterDelta(0.9f, 500, 1000), 0.0001f);
+        assertEquals(0f, Game.mousePositionAfterDelta(0.1f, -500, 1000), 0.0001f);
+        assertEquals(0.9f, Game.mousePositionAfterDelta(1f, -100, 1000), 0.0001f);
+    }
+
+    @Test
+    public void aMissingReferenceLeavesThePositionAlone() {
+        // Before layout the stream view has no size; a delta then must not divide by it
+        assertEquals(0.5f, Game.mousePositionAfterDelta(0.5f, 100, 0), 0.0001f);
+        assertEquals(0.5f, Game.mousePositionAfterDelta(0.5f, 100, 1), 0.0001f);
+    }
+
+    @Test
+    public void theCursorScalesWithTheZoomedStream() {
+        // Unzoomed, a position half way across the view lands half way across it
+        assertEquals(500f, Game.cursorPositionInContainer(0, 0.5f, 1000, 1f), 0.0001f);
+        // Zoomed in 2x, the same position on the stream moves twice as far across the
+        // container, as the video it is in does
+        assertEquals(1000f, Game.cursorPositionInContainer(0, 0.5f, 1000, 2f), 0.0001f);
+        // A panned view shifts the position with it, even off the container's edge
+        assertEquals(300f, Game.cursorPositionInContainer(-200, 0.5f, 1000, 1f), 0.0001f);
+        assertEquals(120f, Game.cursorPositionInContainer(120, 0f, 1000, 2f), 0.0001f);
+    }
+
+    @Test
+    public void theStreamCursorShowsOnlyForACapturedHiddenPointer() {
+        // The drawn stream cursor exists so a mouse stays visible when the host cursor
+        // isn't in the video. It hands off to the system cursor when that is freed, and
+        // to the menu cursor while the sheet is up.
+        assertTrue(Game.clientCursorShouldShow(true, true, false, true, false));
+        assertFalse("setting off", Game.clientCursorShouldShow(false, true, false, true, false));
+        assertFalse("ungrabbed input", Game.clientCursorShouldShow(true, false, false, true, false));
+        assertFalse("system cursor free", Game.clientCursorShouldShow(true, true, true, true, false));
+        assertFalse("no capture held", Game.clientCursorShouldShow(true, true, false, false, false));
+        assertFalse("menu cursor active", Game.clientCursorShouldShow(true, true, false, true, true));
+    }
+
 }

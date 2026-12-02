@@ -19,6 +19,14 @@ public class PanZoomHandler {
     private final GestureDetector gestureDetector;
     private float scaleFactor = 1.0f;
     private float childX, childY;
+
+    // Told whenever the stream's position or zoom changes, so anything tracking the
+    // video, like the drawn cursor, can follow in the same frame
+    private Runnable transformListener;
+
+    public void setTransformListener(Runnable transformListener) {
+        this.transformListener = transformListener;
+    }
     private float parentWidth, parentHeight;
     private float childWidth, childHeight;
 
@@ -97,6 +105,10 @@ public class PanZoomHandler {
 
         streamView.setX(childX);
         streamView.setY(childY);
+
+        if (transformListener != null) {
+            transformListener.run();
+        }
     }
 
     private class ScaleListener extends ScaleGestureDetector.SimpleOnScaleGestureListener {
