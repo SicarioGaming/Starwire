@@ -136,7 +136,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Only 2 touches are supported
     private final TouchContext[] touchContextMap = new TouchContext[2];
-    private long threeFingerDownTime = 0;
+    private long tapDownTime = 0;
+    private int tapFingerCount = 0;
     // A single finger that went down at the left edge, which does the left edge swipe action if
     // it swipes in far and fast enough
     private boolean edgeSwipeTracking = false;
@@ -160,7 +161,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static final int STYLUS_UP_DEAD_ZONE_DELAY = 150;
     private static final int STYLUS_UP_DEAD_ZONE_RADIUS = 50;
 
-    private static final int THREE_FINGER_TAP_THRESHOLD = 300;
+    static final int MULTI_FINGER_TAP_THRESHOLD = 300;
+    static final int TAP_NONE = 0;
+    static final int TAP_KEYBOARD = 1;
+    static final int TAP_MENU = 2;
     // How far in from the left edge the swipe goes, and how long it has to get there
     private static final float EDGE_SWIPE_DISTANCE_DP = 60;
     private static final int EDGE_SWIPE_TIME_LIMIT = 500;
@@ -1928,6 +1932,64 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    // Starwire: multi-finger taps run ahead of every mouse/touch mode so pan/zoom and
+    // touch-disabled get the same gestures as the rest; they consume the touches so no
+    // part of a tap ever reaches the host.
+    // Three or more fingers lifted together quickly are a tap on the stream, not on the PC:
+    // three fingers toggle the keyboard, four or more open the stream menu. Slow presses
+    // aren't taps. Checked by GameRulesTest.
+    static int multiFingerTapAction(int maxFingerCount, long elapsedMillis) {
+        if (maxFingerCount < 3 || elapsedMillis >= MULTI_FINGER_TAP_THRESHOLD) {
+            return TAP_NONE;
+        }
+        return maxFingerCount == 3 ? TAP_KEYBOARD : TAP_MENU;
+    }
+
+    private boolean handleMultiFingerTap(MotionEvent event) {
+        int actionMasked = event.getActionMasked();
+        if (actionMasked == MotionEvent.ACTION_DOWN || actionMasked == MotionEvent.ACTION_CANCEL) {
+            tapDownTime = 0;
+            tapFingerCount = 0;
+            if (actionMasked == MotionEvent.ACTION_DOWN) {
+                panZoomHandler.rememberGestureStart();
+            }
+            return false;
+        }
+        if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && event.getPointerCount() >= 3) {
+            if (tapDownTime == 0) {
+                tapDownTime = event.getEventTime();
+            }
+            tapFingerCount = Math.max(tapFingerCount, event.getPointerCount());
+            // Extra fingers mean this was never a pinch: put the view back the way the
+            // gesture found it and drop the pinch state
+            panZoomHandler.revertToGestureStart();
+            pinchActive = false;
+            pinchStartSpan = 0;
+            // Cancel the touches already down so they don't fire as clicks
+            cancelTouches();
+            return true;
+        }
+        if (tapDownTime != 0 && event.getPointerCount() == 1 &&
+                (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_POINTER_UP)) {
+            int tapAction = TAP_NONE;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0) {
+                tapAction = multiFingerTapAction(tapFingerCount, event.getEventTime() - tapDownTime);
+            }
+            tapDownTime = 0;
+            tapFingerCount = 0;
+            if (tapAction == TAP_KEYBOARD) {
+                runOnUiThread(this::toggleKeyboard);
+                return true;
+            }
+            else if (tapAction == TAP_MENU) {
+                runOnUiThread(this::openOverlayMenu);
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public void toggleKeyboard() {
         LimeLog.info("Toggling keyboard overlay");
@@ -2463,9 +2525,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // First, so it sees every finger down and up, whatever handles the touch below
                 updateHostCursorForTouch(event);
 
-                if (opensMenuBeforeTouchHandling(isPanZoomMode, mouseMode,
-                        event.getActionMasked(), event.getPointerCount())) {
-                    openOverlayMenu();
+                if (handleMultiFingerTap(event)) {
                     return true;
                 }
 
@@ -2506,19 +2566,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
 
-                // Special handling for 3 finger gesture
-                if (event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN &&
-                        event.getPointerCount() == 3) {
-                    // Three fingers down
-                    threeFingerDownTime = event.getEventTime();
-
-                    // Cancel the first and second touches to avoid
-                    // erroneous events
-                    cancelTouches();
-
-                    return true;
-                }
-
                 // Fingers land on the view behind the stream, since the stream view lets touches
                 // through to it. So this takes touches from any view (it used to want the stream
                 // view's, and so never sent one). It comes after the 3 finger gesture, where
@@ -2554,16 +2601,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     break;
                 case MotionEvent.ACTION_POINTER_UP:
                 case MotionEvent.ACTION_UP:
-                    if (event.getPointerCount() == 1 &&
-                            (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0)) {
-                        // All fingers up
-                        if (event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
-                            // This is a 3 finger tap to bring up the overlay menu
-                            runOnUiThread(() -> openOverlayMenu());
-                            return true;
-                        }
-                    }
-
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
                         context.cancelTouch();
                     }
@@ -2814,12 +2851,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         else if (multiTouchCancelled) {
             if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 multiTouchCancelled = false;
-                if (action == MotionEvent.ACTION_UP &&
-                        (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0) &&
-                        event.getEventTime() - threeFingerDownTime < THREE_FINGER_TAP_THRESHOLD) {
-                    // This is a 3 finger tap to bring up the overlay menu
-                    runOnUiThread(() -> openOverlayMenu());
-                }
             }
             return true;
         }

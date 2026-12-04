@@ -341,14 +341,32 @@ public class GameMultiTouchTest {
         fingers(MotionEvent.ACTION_UP, one);
     }
 
+    private void fourFingers(int heldMs) {
+        float y = middleY();
+        float[] one = at(0, across(0.2f), y);
+        float[] two = at(1, across(0.4f), y);
+        float[] three = at(2, across(0.6f), y);
+        float[] four = at(3, across(0.8f), y);
+        fingers(MotionEvent.ACTION_DOWN, one);
+        fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 1), one, two);
+        fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 2), one, two, three);
+        fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 3), one, two, three, four);
+        advance(heldMs);
+        fingers(MotionEvent.ACTION_MOVE, one, two, three, four);
+        fingers(pointer(MotionEvent.ACTION_POINTER_UP, 3), one, two, three, four);
+        fingers(pointer(MotionEvent.ACTION_POINTER_UP, 2), one, two, three);
+        fingers(pointer(MotionEvent.ACTION_POINTER_UP, 1), one, two);
+        fingers(MotionEvent.ACTION_UP, one);
+    }
+
     @Test
-    public void aThreeFingerTapStillOpensTheStreamMenu() {
+    public void aFourFingerTapOpensTheStreamMenu() {
         openStreamScreen(Game.MOUSE_MODE_MULTI_TOUCH);
-        threeFingers(100);
-        assertTrue("the three-finger tap didn't open the stream menu", menuShowing());
+        fourFingers(100);
+        assertTrue("the four-finger tap didn't open the stream menu", menuShowing());
         // The first two fingers reached the PC. The third tells it to forget them, and the
         // rest of the touch goes no further, as in the other touch modes.
-        assertEquals(list("down 0 at 0.30,0.50", "down 1 at 0.50,0.50", "cancel all 0 at 0.00,0.00"), pc.touches);
+        assertEquals(list("down 0 at 0.20,0.50", "down 1 at 0.40,0.50", "cancel all 0 at 0.00,0.00"), pc.touches);
         assertEquals(list(), notTouches());
     }
 
@@ -390,32 +408,35 @@ public class GameMultiTouchTest {
         idle();
     }
 
-    // A quick three-finger tap, straight to Game, whose last finger lifts with these flags
-    private void threeFingerTapStraightToGame(int lastFingerFlags) {
+    // A quick four-finger tap, straight to Game, whose last finger lifts with these flags
+    private void fourFingerTapStraightToGame(int lastFingerFlags) {
         float y = middleY();
-        float[] one = at(0, across(0.3f), y);
-        float[] two = at(1, across(0.5f), y);
-        float[] three = at(2, across(0.7f), y);
+        float[] one = at(0, across(0.2f), y);
+        float[] two = at(1, across(0.4f), y);
+        float[] three = at(2, across(0.6f), y);
+        float[] four = at(3, across(0.8f), y);
         straightToGame(MotionEvent.ACTION_DOWN, 0, one);
         straightToGame(pointer(MotionEvent.ACTION_POINTER_DOWN, 1), 0, one, two);
         straightToGame(pointer(MotionEvent.ACTION_POINTER_DOWN, 2), 0, one, two, three);
+        straightToGame(pointer(MotionEvent.ACTION_POINTER_DOWN, 3), 0, one, two, three, four);
+        straightToGame(pointer(MotionEvent.ACTION_POINTER_UP, 3), 0, one, two, three, four);
         straightToGame(pointer(MotionEvent.ACTION_POINTER_UP, 2), 0, one, two, three);
         straightToGame(pointer(MotionEvent.ACTION_POINTER_UP, 1), 0, one, two);
         straightToGame(MotionEvent.ACTION_UP, lastFingerFlags, one);
     }
 
     @Test
-    public void aThreeFingerTapWhoseLastFingerTheSystemCancelledLeavesTheMenuShut() {
+    public void aFourFingerTapWhoseLastFingerTheSystemCancelledLeavesTheMenuShut() {
         // On Android 13 and later, Game leaves the menu shut when the last finger's up is marked
         // as cancelled, as it does in the other touch modes
         openStreamScreen(Game.MOUSE_MODE_MULTI_TOUCH);
-        threeFingerTapStraightToGame(MotionEvent.FLAG_CANCELED);
+        fourFingerTapStraightToGame(MotionEvent.FLAG_CANCELED);
         assertFalse("a finger the system cancelled opened the stream menu", menuShowing());
-        assertEquals(list("down 0 at 0.30,0.50", "down 1 at 0.50,0.50", "cancel all 0 at 0.00,0.00"), pc.touches);
+        assertEquals(list("down 0 at 0.20,0.50", "down 1 at 0.40,0.50", "cancel all 0 at 0.00,0.00"), pc.touches);
 
         // The same tap with the finger lifted as usual opens it
-        threeFingerTapStraightToGame(0);
-        assertTrue("the three-finger tap didn't open the stream menu", menuShowing());
+        fourFingerTapStraightToGame(0);
+        assertTrue("the four-finger tap didn't open the stream menu", menuShowing());
     }
 
     // A finger just above the screen, as the stream view hands it to Game, half way across and
@@ -472,12 +493,12 @@ public class GameMultiTouchTest {
         assertTrue("the tap wasn't a click on the PC: " + pc.sent,
                 pc.sent.contains("down1") && pc.sent.contains("up1"));
 
-        // The swipe and the three-finger tap work as in direct touch
+        // The swipe and the four-finger tap work as in direct touch
         swipeInFromTheLeftEdge();
         assertTrue("the swipe didn't open the brightness slider", sliderShowing());
         tap(across(0.5f), middleY());
-        threeFingers(100);
-        assertTrue("the three-finger tap didn't open the stream menu", menuShowing());
+        fourFingers(100);
+        assertTrue("the four-finger tap didn't open the stream menu", menuShowing());
         assertEquals(list(), pc.touches);
         // Each touch was offered to the PC first. It took none, so it was never told to forget
         // one, for the swipe or the third finger.
@@ -523,15 +544,15 @@ public class GameMultiTouchTest {
     }
 
     @Test
-    public void theOtherTouchModesSendNoTouchForTheSwipeOrTheThreeFingerTap() {
+    public void theOtherTouchModesSendNoTouchForTheSwipeOrTheFourFingerTap() {
         for (int touchMode : MOUSE_MODES) {
             openStreamScreenWithTheSwipeOn(touchMode);
             swipeInFromTheLeftEdge();
             assertTrue("touch mode " + touchMode + ": the swipe didn't open the brightness slider", sliderShowing());
             // Closes the slider
             tap(across(0.5f), middleY());
-            threeFingers(100);
-            assertTrue("touch mode " + touchMode + ": the three-finger tap didn't open the stream menu",
+            fourFingers(100);
+            assertTrue("touch mode " + touchMode + ": the four-finger tap didn't open the stream menu",
                     menuShowing());
             assertEquals("touch mode " + touchMode + " sent a touch", list(), pc.touches);
         }

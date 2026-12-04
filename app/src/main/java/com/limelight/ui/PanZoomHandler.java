@@ -19,6 +19,11 @@ public class PanZoomHandler {
     private final GestureDetector gestureDetector;
     private float scaleFactor = 1.0f;
     private float childX, childY;
+    // The view state when the current gesture began, for a gesture that turns out to be a
+    // multi-finger tap rather than a pan or pinch
+    private float gestureStartScale = 1.0f;
+    private float gestureStartX, gestureStartY;
+    private boolean gestureStartValid;
     private float parentWidth, parentHeight;
     private float childWidth, childHeight;
 
@@ -39,6 +44,32 @@ public class PanZoomHandler {
 
     public boolean isZoomed() {
         return scaleFactor > 1.0f;
+    }
+
+    // Remember where the stream sat as the first finger landed, so a gesture that
+    // becomes a multi-finger tap can give back any pan or pinch it started
+    public void rememberGestureStart() {
+        gestureStartScale = scaleFactor;
+        gestureStartX = streamView.getX();
+        gestureStartY = streamView.getY();
+        gestureStartValid = true;
+    }
+
+    /**
+     * Put the view back the way the gesture found it, after a third or fourth finger landed
+     * and made it a tap. A no-op without a remembered state.
+     */
+    public void revertToGestureStart() {
+        if (!gestureStartValid) {
+            return;
+        }
+        gestureStartValid = false;
+        scaleFactor = gestureStartScale;
+        streamView.setScaleX(scaleFactor);
+        streamView.setScaleY(scaleFactor);
+        childX = gestureStartX;
+        childY = gestureStartY;
+        constrainToBounds();
     }
 
     public void reset() {

@@ -39,7 +39,7 @@ import java.util.Set;
  * The open stream menu takes every key and controller event, so a button or key let go of while
  * it's open would stay held on the PC until it was pressed again. Every way of opening the menu
  * lets go of them first. GameBackKeyTest checks Back, a TV remote's Back and the floating button.
- * This checks the rest: the three-finger tap in every touch mode and with touch off, the left
+ * This checks the rest: the four-finger tap in every touch mode and with touch off, the left
  * edge swipe set to open the menu, and holding a controller's Select.
  *
  * Game runs as in GameBackKeyTest: with no game in its Intent, onCreate sets up the menu and then
@@ -107,7 +107,7 @@ public class GameMenuLetsGoTest {
         menu = game.findViewById(R.id.overlayMenuView);
         idle();
         // Well past the start of Robolectric's clock, so a finger lifted isn't taken for the end
-        // of a 3-finger tap, which Game times from 0 until there has been one
+        // of a multi-finger tap, which Game times from 0 until there has been one
         advance(5000);
         pc.sent.clear();
         assertEquals("the menu starts closed", View.GONE, menu.getVisibility());
@@ -205,16 +205,19 @@ public class GameMenuLetsGoTest {
         return action | (index << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
     }
 
-    // Three fingers down one after another, and up again 100 ms after the third went down
-    private void threeFingerTap() {
+    // Four fingers down one after another, and up again 100 ms after the last went down
+    private void fourFingerTap() {
         float y = middleY();
-        float[] one = {0, across(0.3f), y};
-        float[] two = {1, across(0.5f), y};
-        float[] three = {2, across(0.7f), y};
+        float[] one = {0, across(0.2f), y};
+        float[] two = {1, across(0.4f), y};
+        float[] three = {2, across(0.6f), y};
+        float[] four = {3, across(0.8f), y};
         fingers(MotionEvent.ACTION_DOWN, one);
         fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 1), one, two);
         fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 2), one, two, three);
+        fingers(pointer(MotionEvent.ACTION_POINTER_DOWN, 3), one, two, three, four);
         advance(100);
+        fingers(pointer(MotionEvent.ACTION_POINTER_UP, 3), one, two, three, four);
         fingers(pointer(MotionEvent.ACTION_POINTER_UP, 2), one, two, three);
         fingers(pointer(MotionEvent.ACTION_POINTER_UP, 1), one, two);
         fingers(MotionEvent.ACTION_UP, one);
@@ -230,32 +233,32 @@ public class GameMenuLetsGoTest {
     }
 
     @Test
-    public void theThreeFingerTapLetsGoInEveryTouchMode() {
+    public void theFourFingerTapLetsGoInEveryTouchMode() {
         for (int touchMode : TOUCH_MODES) {
             openStreamScreen(touchMode, null);
             holdAAndShiftW();
-            threeFingerTap();
-            assertTheMenuOpenedAndThePcLetGo("touch mode " + touchMode + ": the three-finger tap");
+            fourFingerTap();
+            assertTheMenuOpenedAndThePcLetGo("touch mode " + touchMode + ": the four-finger tap");
         }
     }
 
     @Test
-    public void theThreeFingerTapLetsGoInMultiTouchModeWhenThePcTakesNoTouches() {
+    public void theFourFingerTapLetsGoInMultiTouchModeWhenThePcTakesNoTouches() {
         // Multi-touch mode works like direct touch then, and the tap goes the same way
         openStreamScreen(Game.MOUSE_MODE_MULTI_TOUCH, null);
         pc.takesTouches = false;
         holdAAndShiftW();
-        threeFingerTap();
-        assertTheMenuOpenedAndThePcLetGo("multi-touch with a PC that takes no touches: the three-finger tap");
+        fourFingerTap();
+        assertTheMenuOpenedAndThePcLetGo("multi-touch with a PC that takes no touches: the four-finger tap");
     }
 
     @Test
-    public void threeFingersLetGoWithTouchOff() {
-        // With touch off, or in pan/zoom, the third finger going down opens the menu
+    public void fourFingersLetGoWithTouchOff() {
+        // With touch off, or in pan/zoom, the fourth finger going down opens the menu
         openStreamScreen(Game.MOUSE_MODE_DISABLED, null);
         holdAAndShiftW();
-        threeFingerTap();
-        assertTheMenuOpenedAndThePcLetGo("touch off: three fingers");
+        fourFingerTap();
+        assertTheMenuOpenedAndThePcLetGo("touch off: four fingers");
     }
 
     @Test
