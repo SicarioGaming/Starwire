@@ -110,6 +110,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.ImageButton;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.SeekBar;
@@ -213,6 +214,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView performanceOverlayView;
     private BrightnessSliderView brightnessSliderView;
     private OverlayMenuView overlayMenuView;
+
+    // The arrow sprite is up and a little left-pointing; its tip is the click point, as a
+    // fraction of the image. The menu and stream cursors share it so both land the same.
+    private static final float CURSOR_TIP_X = 0.23f;
+    private static final float CURSOR_TIP_Y = 0.11f;
+
+    // While the overlay menu is up under pointer capture, a drawn cursor tracks the
+    // captured mouse's deltas and its button presses become touches on the sheet
+    private boolean menuSoftwareCursor;
+    private boolean menuCursorPressOutside;
+    private float menuCursorX;
+    private float menuCursorY;
+    private int menuCursorButtonState;
+    private ImageView menuCursorView;
 
     // Floating menu button (from Artemide): tap opens the overlay menu, drag moves it, and
     // FloatingButton remembers where it was dragged
@@ -483,6 +498,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 @Override
                 public boolean onCapturedPointer(View view, MotionEvent motionEvent) {
                     return handleMotionEvent(view, motionEvent);
+                }
+            });
+
+            // Samsung's stack only feeds captured-pointer events to the view holding both
+            // capture and focus; anything else taking focus stops the events entirely. The
+            // menu's selection moves focus for its highlight, so put it back on the stream
+            // view whenever it strays while the menu is up (or is lost completely).
+            streamView.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+                if (streamView.hasPointerCapture() && newFocus != streamView &&
+                        (menuSoftwareCursor || newFocus == null)) {
+                    streamView.post(streamView::requestFocus);
                 }
             });
         }
@@ -2248,6 +2274,40 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return false;
         }
 
+        // While the overlay menu is up it gets the pointer and the touch, not the game.
+        // A touch off the sheet closes it, like a dialog's outside area.
+        if (overlayMenuView != null && overlayMenuView.getVisibility() == View.VISIBLE) {
+            int action = event.getActionMasked();
+            if (menuSoftwareCursor) {
+                if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
+                    return handleMenuCursorEvent(event);
+                }
+                if (!inputCaptureProvider.isCapturingActive() &&
+                        event.getSource() != InputDevice.SOURCE_TOUCHSCREEN) {
+                    // Capture was released underneath us (the cursor freed, or the mouse
+                    // removed), so the real pointer serves the menu from here on
+                    exitMenuCursor();
+                }
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                // The gesture's other events were consumed here, so the touch contexts never
+                // saw its down; cancel them before they report a click that never happened
+                for (TouchContext aTouchContext : touchContextMap) {
+                    aTouchContext.cancelTouch();
+                }
+                overlayMenuView.closeMenu();
+            }
+            else if (action == MotionEvent.ACTION_HOVER_ENTER ||
+                    action == MotionEvent.ACTION_HOVER_MOVE ||
+                    action == MotionEvent.ACTION_HOVER_EXIT) {
+                // Hover carries no input for the host; let it reach the view's default
+                // handling so the system can keep tracking the pointer.
+                return false;
+            }
+            return true;
+        }
+
+
         int eventSource = event.getSource();
         int deviceSources = event.getDevice() != null ? event.getDevice().getSources() : 0;
         if ((eventSource & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
@@ -2260,7 +2320,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         else if ((eventSource & InputDevice.SOURCE_CLASS_POINTER) != 0 ||
                  (eventSource & InputDevice.SOURCE_CLASS_POSITION) != 0 ||
-                 eventSource == InputDevice.SOURCE_MOUSE_RELATIVE)
+                 eventSource == InputDevice.SOURCE_MOUSE_RELATIVE ||
+                 inputCaptureProvider.eventHasRelativeMouseAxes(event))
         {
             // This case is for mice and non-finger touch devices
             if (eventSource == InputDevice.SOURCE_MOUSE ||
@@ -3685,8 +3746,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onMenuOpened() {
+                enterMenuCursor();
+            }
+
+            @Override
             public void onMenuClosed() {
-                // Menu closed, no additional action needed
+                exitMenuCursor();
             }
 
             @Override
@@ -4398,6 +4464,132 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         super.onBackPressed();
+    }
+
+    // The menu shows a software cursor while a captured mouse has nowhere else to point:
+    // input grabbed, system cursor hidden, capture still held. Checked by GameRulesTest.
+    static boolean menuShouldUseSoftwareCursor(boolean grabbedInput, boolean cursorVisible,
+                                             boolean pointerCaptureHeld) {
+        return grabbedInput && !cursorVisible && pointerCaptureHeld;
+    }
+
+    // The mouse keeps its pointer capture while the overlay menu is up: releasing it and
+    // asking for it back breaks the input pipeline on Samsung's Android 10 stack. Instead
+    // the menu shows a software cursor that the captured deltas move, and turns button
+    // presses into touches where it points.
+    private void enterMenuCursor() {
+        boolean takeOver = menuShouldUseSoftwareCursor(grabbedInput, cursorVisible,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && streamView.hasPointerCapture());
+        if (!takeOver) {
+            return;
+        }
+        if (menuCursorView == null) {
+            FrameLayout container = (FrameLayout) streamView.getParent();
+            menuCursorView = new ImageView(this);
+            menuCursorView.setImageResource(R.drawable.ic_menu_cursor);
+            // The sheet draws at 12dp elevation; without its own elevation the cursor
+            // renders underneath it
+            menuCursorView.setElevation(10000 * getResources().getDisplayMetrics().density);
+            menuCursorView.setVisibility(View.GONE);
+            int cursorSize = (int) (24 * getResources().getDisplayMetrics().density);
+            container.addView(menuCursorView, new FrameLayout.LayoutParams(cursorSize, cursorSize));
+        }
+        menuCursorButtonState = 0;
+        menuSoftwareCursor = true;
+        if (!streamView.hasFocus()) {
+            streamView.requestFocus();
+        }
+        // The sheet may not have been laid out yet, so place the cursor at its centre
+        // once positions are known rather than guessing
+        menuCursorView.post(() -> {
+            int[] sheetPos = new int[2];
+            int[] containerPos = new int[2];
+            overlayMenuView.getLocationOnScreen(sheetPos);
+            ((View) menuCursorView.getParent()).getLocationOnScreen(containerPos);
+            menuCursorX = sheetPos[0] - containerPos[0] + overlayMenuView.getWidth() / 2f;
+            menuCursorY = sheetPos[1] - containerPos[1] + overlayMenuView.getHeight() / 2f;
+            moveMenuCursorView();
+            menuCursorView.setVisibility(View.VISIBLE);
+        });
+    }
+
+    private void exitMenuCursor() {
+        if (menuSoftwareCursor) {
+            menuSoftwareCursor = false;
+            menuCursorView.setVisibility(View.GONE);
+        }
+    }
+
+    // The captured mouse's deltas move the software cursor; its button presses become
+    // touches where the cursor points, so the sheet clicks like under a real pointer.
+    private boolean handleMenuCursorEvent(MotionEvent event) {
+        menuCursorX += inputCaptureProvider.getRelativeAxisX(event);
+        menuCursorY += inputCaptureProvider.getRelativeAxisY(event);
+        moveMenuCursorView();
+
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            // Point the wheel event at the cursor so the sheet's scroll views take it
+            MotionEvent scroll = MotionEvent.obtain(event);
+            scroll.offsetLocation(menuCursorX - event.getX(), menuCursorY - event.getY());
+            scroll.setSource(InputDevice.SOURCE_MOUSE);
+            ((View) menuCursorView.getParent()).dispatchGenericMotionEvent(scroll);
+            scroll.recycle();
+            return true;
+        }
+
+        int buttons = event.getButtonState();
+        int changed = buttons ^ menuCursorButtonState;
+        menuCursorButtonState = buttons;
+        lastButtonState = buttons;
+        if ((changed & MotionEvent.BUTTON_PRIMARY) != 0) {
+            boolean pressed = (buttons & MotionEvent.BUTTON_PRIMARY) != 0;
+            if (pressed) {
+                menuCursorPressOutside = !isMenuCursorOverSheet();
+                if (menuCursorPressOutside) {
+                    // Like a dialog, a press off the sheet dismisses it
+                    overlayMenuView.closeMenu();
+                    return true;
+                }
+            }
+            else if (menuCursorPressOutside) {
+                menuCursorPressOutside = false;
+                return true;
+            }
+            dispatchMenuTouch(pressed ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP);
+        }
+        else if ((buttons & MotionEvent.BUTTON_PRIMARY) != 0) {
+            // The button is held, so the sheet's scroll area follows the drag
+            dispatchMenuTouch(MotionEvent.ACTION_MOVE);
+        }
+        return true;
+    }
+
+    private boolean isMenuCursorOverSheet() {
+        int[] sheetPos = new int[2];
+        int[] containerPos = new int[2];
+        overlayMenuView.getLocationOnScreen(sheetPos);
+        ((View) menuCursorView.getParent()).getLocationOnScreen(containerPos);
+        float sheetX = sheetPos[0] - containerPos[0];
+        float sheetY = sheetPos[1] - containerPos[1];
+        return menuCursorX >= sheetX && menuCursorX <= sheetX + overlayMenuView.getWidth() &&
+                menuCursorY >= sheetY && menuCursorY <= sheetY + overlayMenuView.getHeight();
+    }
+
+    private void moveMenuCursorView() {
+        View container = (View) menuCursorView.getParent();
+        menuCursorX = Math.max(0, Math.min(menuCursorX, container.getWidth()));
+        menuCursorY = Math.max(0, Math.min(menuCursorY, container.getHeight()));
+        menuCursorView.setTranslationX(menuCursorX - menuCursorView.getWidth() * CURSOR_TIP_X);
+        menuCursorView.setTranslationY(menuCursorY - menuCursorView.getHeight() * CURSOR_TIP_Y);
+    }
+
+    private void dispatchMenuTouch(int action) {
+        FrameLayout container = (FrameLayout) menuCursorView.getParent();
+        long now = SystemClock.uptimeMillis();
+        MotionEvent touch = MotionEvent.obtain(now, now, action, menuCursorX, menuCursorY, 0);
+        touch.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        container.dispatchTouchEvent(touch);
+        touch.recycle();
     }
 
     private void setFloatingButtonShown(boolean shown) {

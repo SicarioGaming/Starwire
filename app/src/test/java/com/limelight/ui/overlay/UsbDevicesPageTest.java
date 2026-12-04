@@ -51,6 +51,7 @@ public class UsbDevicesPageTest {
         @Override public void onShowKeyboard() { }
         @Override public void onSendGuideButton() { }
         @Override public void onCustomCommand(CustomCommand command) { }
+        @Override public void onMenuOpened() { }
         @Override public void onMenuClosed() { closed = true; }
         @Override public void onSendKeys(short[] keys) { }
         @Override public void onRotateScreen() { }

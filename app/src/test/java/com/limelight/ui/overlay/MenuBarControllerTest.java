@@ -59,6 +59,8 @@ public class MenuBarControllerTest {
                 }));
         menu.show();
         shadowOf(Looper.getMainLooper()).idle();
+        // What the show() told the listener isn't the action under test
+        events.clear();
         // From Close up into the grid and back down, as the device test starts
         press(KeyEvent.KEYCODE_DPAD_UP);
         press(KeyEvent.KEYCODE_DPAD_DOWN);
