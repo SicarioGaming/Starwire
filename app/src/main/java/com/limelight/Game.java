@@ -110,6 +110,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.ImageButton;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.SeekBar;
@@ -213,6 +214,33 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private TextView performanceOverlayView;
     private BrightnessSliderView brightnessSliderView;
     private OverlayMenuView overlayMenuView;
+
+    // The arrow sprite is up and a little left-pointing; its tip is the click point, as a
+    // fraction of the image. The menu and stream cursors share it so both land the same.
+    private static final float CURSOR_TIP_X = 0.23f;
+    private static final float CURSOR_TIP_Y = 0.11f;
+
+    // While the overlay menu is up under pointer capture, a drawn cursor tracks the
+    // captured mouse's deltas and its button presses become touches on the sheet
+    private boolean menuSoftwareCursor;
+    private boolean menuCursorPressOutside;
+    private float menuCursorX;
+    private float menuCursorY;
+    private int menuCursorButtonState;
+    private ImageView menuCursorView;
+
+    // A drawn cursor that stays put while the system pointer is captured and hidden,
+    // for hosts whose own cursor never reaches the video
+    private boolean clientCursorOn;
+    private float clientCursorX;
+    private float clientCursorY;
+    private ImageView clientCursorView;
+
+    // The normalised cursor position the host is given in remote desktop mouse mode.
+    // Deltas are accumulated here rather than inside sendMouseMoveAsMousePosition so the
+    // drawn cursor can read the same value: what you see is exactly what the host was sent.
+    private float absMousePosX = 0.5f;
+    private float absMousePosY = 0.5f;
 
     // Floating menu button (from Artemide): tap opens the overlay menu, drag moves it, and
     // FloatingButton remembers where it was dragged
@@ -426,6 +454,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         streamView.setInputCallbacks(this);
 
         panZoomHandler = new PanZoomHandler(this, streamView);
+        // Zooming or panning moves the video the host cursor is in, so the drawn cursor
+        // has to follow in the same frame rather than wait for the next mouse event
+        panZoomHandler.setTransformListener(() -> {
+            if (prefConfig != null && prefConfig.absoluteMouseMode) {
+                syncClientCursorToMousePosition();
+            }
+        });
 
         // Listen for touch events on the background touch view to enable trackpad mode
         // to work on areas outside of the StreamView itself. We use a separate View
@@ -483,6 +518,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 @Override
                 public boolean onCapturedPointer(View view, MotionEvent motionEvent) {
                     return handleMotionEvent(view, motionEvent);
+                }
+            });
+
+            // Samsung's stack only feeds captured-pointer events to the view holding both
+            // capture and focus; anything else taking focus stops the events entirely. The
+            // menu's selection moves focus for its highlight, so put it back on the stream
+            // view whenever it strays while the menu is up (or is lost completely).
+            streamView.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> {
+                if (streamView.hasPointerCapture() && newFocus != streamView &&
+                        (menuSoftwareCursor || newFocus == null)) {
+                    streamView.post(streamView::requestFocus);
                 }
             });
         }
@@ -1545,6 +1591,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         setMetaKeyCaptureState(grab);
 
         grabbedInput = grab;
+        refreshClientCursor();
     }
 
     private final Runnable toggleGrab = new Runnable() {
@@ -1624,6 +1671,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         } else {
                             inputCaptureProvider.hideCursor();
                         }
+                        refreshClientCursor();
                         break;
 
                     default:
@@ -2248,6 +2296,43 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return false;
         }
 
+        // While the overlay menu is up it gets the pointer and the touch, not the game.
+        // A touch off the sheet closes it, like a dialog's outside area.
+        if (overlayMenuView != null && overlayMenuView.getVisibility() == View.VISIBLE) {
+            int action = event.getActionMasked();
+            if (menuSoftwareCursor) {
+                if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
+                    return handleMenuCursorEvent(event);
+                }
+                if (!inputCaptureProvider.isCapturingActive() &&
+                        event.getSource() != InputDevice.SOURCE_TOUCHSCREEN) {
+                    // Capture was released underneath us (the cursor freed, or the mouse
+                    // removed), so the real pointer serves the menu from here on
+                    exitMenuCursor();
+                }
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                // The gesture's other events were consumed here, so the touch contexts never
+                // saw its down; cancel them before they report a click that never happened
+                for (TouchContext aTouchContext : touchContextMap) {
+                    aTouchContext.cancelTouch();
+                }
+                overlayMenuView.closeMenu();
+            }
+            else if (action == MotionEvent.ACTION_HOVER_ENTER ||
+                    action == MotionEvent.ACTION_HOVER_MOVE ||
+                    action == MotionEvent.ACTION_HOVER_EXIT) {
+                // Hover carries no input for the host; let it reach the view's default
+                // handling so the system can keep tracking the pointer.
+                return false;
+            }
+            return true;
+        }
+
+        // Pointer capture engages asynchronously after the grab, so the drawn
+        // cursor's visibility is re-evaluated on every motion event
+        refreshClientCursor();
+
         int eventSource = event.getSource();
         int deviceSources = event.getDevice() != null ? event.getDevice().getSources() : 0;
         if ((eventSource & InputDevice.SOURCE_CLASS_JOYSTICK) != 0) {
@@ -2260,7 +2345,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         else if ((eventSource & InputDevice.SOURCE_CLASS_POINTER) != 0 ||
                  (eventSource & InputDevice.SOURCE_CLASS_POSITION) != 0 ||
-                 eventSource == InputDevice.SOURCE_MOUSE_RELATIVE)
+                 eventSource == InputDevice.SOURCE_MOUSE_RELATIVE ||
+                 inputCaptureProvider.eventHasRelativeMouseAxes(event))
         {
             // This case is for mice and non-finger touch devices
             if (eventSource == InputDevice.SOURCE_MOUSE ||
@@ -2313,9 +2399,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         if (prefConfig.absoluteMouseMode) {
                             // NB: view may be null, but we can unconditionally use streamView because we don't need to adjust
                             // relative axis deltas for the position of the streamView within the parent's coordinate system.
-                            conn.sendMouseMoveAsMousePosition(deltaX, deltaY, (short)streamView.getWidth(), (short)streamView.getHeight());
+                            sendMouseDeltaAsPosition(deltaX, deltaY, streamView.getWidth(), streamView.getHeight());
                         }
                         else {
+                            advanceClientCursor(deltaX, deltaY);
                             conn.sendMouseMove(deltaX, deltaY);
                         }
                     }
@@ -2340,6 +2427,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                             // Touchpads must be smaller than (65535, 65535)
                             if (xMax <= Short.MAX_VALUE && yMax <= Short.MAX_VALUE) {
+                                setAbsMousePosition(event.getX(), event.getY(), xMax, yMax);
                                 conn.sendMousePosition((short)event.getX(), (short)event.getY(),
                                                        (short)xMax, (short)yMax);
                             }
@@ -2696,6 +2784,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         eventX = Math.min(Math.max(eventX, 0), streamView.getWidth());
         eventY = Math.min(Math.max(eventY, 0), streamView.getHeight());
 
+        setAbsMousePosition(eventX, eventY, streamView.getWidth(), streamView.getHeight());
         conn.sendMousePosition((short)eventX, (short)eventY, (short)streamView.getWidth(), (short)streamView.getHeight());
     }
 
@@ -3477,6 +3566,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void mouseMove(int deltaX, int deltaY) {
+        advanceClientCursor(deltaX, deltaY);
         conn.sendMouseMove((short) deltaX, (short) deltaY);
     }
 
@@ -3685,8 +3775,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onMenuOpened() {
+                enterMenuCursor();
+            }
+
+            @Override
             public void onMenuClosed() {
-                // Menu closed, no additional action needed
+                exitMenuCursor();
             }
 
             @Override
@@ -4398,6 +4493,256 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         super.onBackPressed();
+    }
+
+    // The menu shows a software cursor while a captured mouse has nowhere else to point:
+    // input grabbed, system cursor hidden, capture still held. Checked by GameRulesTest.
+    static boolean menuShouldUseSoftwareCursor(boolean grabbedInput, boolean cursorVisible,
+                                             boolean pointerCaptureHeld) {
+        return grabbedInput && !cursorVisible && pointerCaptureHeld;
+    }
+
+    // The stream cursor is a drawn sprite shown only while the pointer is captured
+    // with the system cursor hidden; the menu's own cursor takes over while the
+    // sheet is up. Checked by GameRulesTest.
+    static boolean clientCursorShouldShow(boolean settingEnabled, boolean grabbedInput,
+            boolean cursorVisible, boolean pointerCaptureHeld, boolean menuCursorActive) {
+        return settingEnabled && grabbedInput && !cursorVisible && pointerCaptureHeld && !menuCursorActive;
+    }
+
+    // The normalised position a delta moves the cursor to in remote desktop mouse mode,
+    // clamped to the stream. The host is sent this same value, so the drawn cursor
+    // reading it can't drift from the host's. Checked by GameRulesTest.
+    static float mousePositionAfterDelta(float position, float delta, int referenceSize) {
+        if (referenceSize <= 1) {
+            return position;
+        }
+        return Math.max(0, Math.min(position + delta / referenceSize, 1));
+    }
+
+    // Where a normalised position on the stream lands in the container, with the view
+    // scaled about its top-left corner as pan/zoom leaves it. Checked by GameRulesTest.
+    static float cursorPositionInContainer(float viewPosition, float normalisedPosition,
+                                           int viewSize, float viewScale) {
+        return viewPosition + normalisedPosition * viewSize * viewScale;
+    }
+
+    // The mouse keeps its pointer capture while the overlay menu is up: releasing it and
+    // asking for it back breaks the input pipeline on Samsung's Android 10 stack. Instead
+    // the menu shows a software cursor that the captured deltas move, and turns button
+    // presses into touches where it points.
+    private void enterMenuCursor() {
+        boolean takeOver = menuShouldUseSoftwareCursor(grabbedInput, cursorVisible,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && streamView.hasPointerCapture());
+        if (!takeOver) {
+            return;
+        }
+        if (menuCursorView == null) {
+            FrameLayout container = (FrameLayout) streamView.getParent();
+            menuCursorView = new ImageView(this);
+            menuCursorView.setImageResource(R.drawable.ic_menu_cursor);
+            // The sheet draws at 12dp elevation; without its own elevation the cursor
+            // renders underneath it
+            menuCursorView.setElevation(10000 * getResources().getDisplayMetrics().density);
+            menuCursorView.setVisibility(View.GONE);
+            int cursorSize = (int) (24 * getResources().getDisplayMetrics().density);
+            container.addView(menuCursorView, new FrameLayout.LayoutParams(cursorSize, cursorSize));
+        }
+        menuCursorButtonState = 0;
+        menuSoftwareCursor = true;
+        refreshClientCursor();
+        if (!streamView.hasFocus()) {
+            streamView.requestFocus();
+        }
+        // The sheet may not have been laid out yet, so place the cursor at its centre
+        // once positions are known rather than guessing
+        menuCursorView.post(() -> {
+            int[] sheetPos = new int[2];
+            int[] containerPos = new int[2];
+            overlayMenuView.getLocationOnScreen(sheetPos);
+            ((View) menuCursorView.getParent()).getLocationOnScreen(containerPos);
+            menuCursorX = sheetPos[0] - containerPos[0] + overlayMenuView.getWidth() / 2f;
+            menuCursorY = sheetPos[1] - containerPos[1] + overlayMenuView.getHeight() / 2f;
+            moveMenuCursorView();
+            menuCursorView.setVisibility(View.VISIBLE);
+        });
+    }
+
+    private void exitMenuCursor() {
+        if (menuSoftwareCursor) {
+            menuSoftwareCursor = false;
+            menuCursorView.setVisibility(View.GONE);
+            refreshClientCursor();
+        }
+    }
+
+    // The captured mouse's deltas move the software cursor; its button presses become
+    // touches where the cursor points, so the sheet clicks like under a real pointer.
+    private boolean handleMenuCursorEvent(MotionEvent event) {
+        menuCursorX += inputCaptureProvider.getRelativeAxisX(event);
+        menuCursorY += inputCaptureProvider.getRelativeAxisY(event);
+        moveMenuCursorView();
+
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            // Point the wheel event at the cursor so the sheet's scroll views take it
+            MotionEvent scroll = MotionEvent.obtain(event);
+            scroll.offsetLocation(menuCursorX - event.getX(), menuCursorY - event.getY());
+            scroll.setSource(InputDevice.SOURCE_MOUSE);
+            ((View) menuCursorView.getParent()).dispatchGenericMotionEvent(scroll);
+            scroll.recycle();
+            return true;
+        }
+
+        int buttons = event.getButtonState();
+        int changed = buttons ^ menuCursorButtonState;
+        menuCursorButtonState = buttons;
+        lastButtonState = buttons;
+        if ((changed & MotionEvent.BUTTON_PRIMARY) != 0) {
+            boolean pressed = (buttons & MotionEvent.BUTTON_PRIMARY) != 0;
+            if (pressed) {
+                menuCursorPressOutside = !isMenuCursorOverSheet();
+                if (menuCursorPressOutside) {
+                    // Like a dialog, a press off the sheet dismisses it
+                    overlayMenuView.closeMenu();
+                    return true;
+                }
+            }
+            else if (menuCursorPressOutside) {
+                menuCursorPressOutside = false;
+                return true;
+            }
+            dispatchMenuTouch(pressed ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP);
+        }
+        else if ((buttons & MotionEvent.BUTTON_PRIMARY) != 0) {
+            // The button is held, so the sheet's scroll area follows the drag
+            dispatchMenuTouch(MotionEvent.ACTION_MOVE);
+        }
+        return true;
+    }
+
+    private boolean isMenuCursorOverSheet() {
+        int[] sheetPos = new int[2];
+        int[] containerPos = new int[2];
+        overlayMenuView.getLocationOnScreen(sheetPos);
+        ((View) menuCursorView.getParent()).getLocationOnScreen(containerPos);
+        float sheetX = sheetPos[0] - containerPos[0];
+        float sheetY = sheetPos[1] - containerPos[1];
+        return menuCursorX >= sheetX && menuCursorX <= sheetX + overlayMenuView.getWidth() &&
+                menuCursorY >= sheetY && menuCursorY <= sheetY + overlayMenuView.getHeight();
+    }
+
+    private void moveMenuCursorView() {
+        View container = (View) menuCursorView.getParent();
+        menuCursorX = Math.max(0, Math.min(menuCursorX, container.getWidth()));
+        menuCursorY = Math.max(0, Math.min(menuCursorY, container.getHeight()));
+        menuCursorView.setTranslationX(menuCursorX - menuCursorView.getWidth() * CURSOR_TIP_X);
+        menuCursorView.setTranslationY(menuCursorY - menuCursorView.getHeight() * CURSOR_TIP_Y);
+    }
+
+    private void dispatchMenuTouch(int action) {
+        FrameLayout container = (FrameLayout) menuCursorView.getParent();
+        long now = SystemClock.uptimeMillis();
+        MotionEvent touch = MotionEvent.obtain(now, now, action, menuCursorX, menuCursorY, 0);
+        touch.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        container.dispatchTouchEvent(touch);
+        touch.recycle();
+    }
+
+    // Called whenever capture, cursor freedom, the menu cursor, or the stream
+    // itself changes; position updates no-op while it is hidden.
+    private void refreshClientCursor() {
+        clientCursorOn = clientCursorShouldShow(prefConfig.showClientCursor, grabbedInput, cursorVisible,
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && streamView != null && streamView.hasPointerCapture(),
+                menuSoftwareCursor);
+        if (!clientCursorOn) {
+            if (clientCursorView != null) {
+                clientCursorView.setVisibility(View.GONE);
+            }
+            return;
+        }
+        if (clientCursorView == null) {
+            FrameLayout container = (FrameLayout) streamView.getParent();
+            clientCursorView = new ImageView(this);
+            clientCursorView.setImageResource(R.drawable.ic_menu_cursor);
+            clientCursorView.setVisibility(View.GONE);
+            int cursorSize = (int) (24 * getResources().getDisplayMetrics().density);
+            container.addView(clientCursorView, new FrameLayout.LayoutParams(cursorSize, cursorSize));
+            // Seed once at the centre, matching where the native virtual cursor
+            // starts; later shows keep the last position so it stays with the host cursor
+            clientCursorView.post(() -> {
+                View parent = (View) clientCursorView.getParent();
+                clientCursorX = parent.getWidth() / 2f;
+                clientCursorY = parent.getHeight() / 2f;
+                clampAndMoveClientCursor();
+                if (clientCursorOn) {
+                    clientCursorView.setVisibility(View.VISIBLE);
+                }
+            });
+        }
+        else {
+            clientCursorView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    // The captured mouse's deltas move the drawn cursor, in container pixels.
+    private void advanceClientCursor(float deltaX, float deltaY) {
+        if (!clientCursorOn || clientCursorView == null) {
+            return;
+        }
+        clientCursorX += deltaX;
+        clientCursorY += deltaY;
+        clampAndMoveClientCursor();
+    }
+
+    // In remote desktop mouse mode the host cursor is placed absolutely: the position is
+    // accumulated here and sent with every move, and the drawn cursor reads the same
+    // value, so the two can never drift apart.
+    private void sendMouseDeltaAsPosition(float deltaX, float deltaY, int referenceWidth, int referenceHeight) {
+        if (referenceWidth <= 1 || referenceHeight <= 1) {
+            return;
+        }
+        absMousePosX = mousePositionAfterDelta(absMousePosX, deltaX, referenceWidth);
+        absMousePosY = mousePositionAfterDelta(absMousePosY, deltaY, referenceHeight);
+        conn.sendMousePosition((short) (absMousePosX * (referenceWidth - 1)),
+                (short) (absMousePosY * (referenceHeight - 1)),
+                (short) referenceWidth, (short) referenceHeight);
+        syncClientCursorToMousePosition();
+    }
+
+    // Absolute input reports a position in its own reference frame. Remember it as where
+    // the host's cursor now is, so later relative deltas accumulate from the truth.
+    private void setAbsMousePosition(float x, float y, float referenceWidth, float referenceHeight) {
+        if (referenceWidth <= 0 || referenceHeight <= 0) {
+            return;
+        }
+        absMousePosX = Math.max(0, Math.min(x / referenceWidth, 1));
+        absMousePosY = Math.max(0, Math.min(y / referenceHeight, 1));
+        syncClientCursorToMousePosition();
+    }
+
+    // The video fills the stream view, so a normalised position lands proportionally
+    // across it; pan/zoom scales the view about its top-left corner, so the position
+    // scales with it, and the view may sit inside its container with a border around it.
+    private void syncClientCursorToMousePosition() {
+        if (!clientCursorOn || clientCursorView == null) {
+            return;
+        }
+        clientCursorX = cursorPositionInContainer(streamView.getX(), absMousePosX,
+                streamView.getWidth(), streamView.getScaleX());
+        clientCursorY = cursorPositionInContainer(streamView.getY(), absMousePosY,
+                streamView.getHeight(), streamView.getScaleY());
+        clampAndMoveClientCursor();
+    }
+
+    private void clampAndMoveClientCursor() {
+        View container = (View) clientCursorView.getParent();
+        if (container == null) {
+            return;
+        }
+        clientCursorX = Math.max(0, Math.min(clientCursorX, container.getWidth()));
+        clientCursorY = Math.max(0, Math.min(clientCursorY, container.getHeight()));
+        clientCursorView.setTranslationX(clientCursorX - clientCursorView.getWidth() * CURSOR_TIP_X);
+        clientCursorView.setTranslationY(clientCursorY - clientCursorView.getHeight() * CURSOR_TIP_Y);
     }
 
     private void setFloatingButtonShown(boolean shown) {

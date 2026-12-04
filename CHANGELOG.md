@@ -189,6 +189,8 @@ steps and the checksums for each version.
 
 ### Fixed
 
+- A Bluetooth or USB mouse now works while the in-stream menu is open: pointer capture stays held and a software cursor drives the sheet, so menu entries can be clicked and the menu dismissed without reaching for the touchscreen. Fixes Samsung devices delivering no captured mouse input at all once the menu had focus.
+
 - The games screen takes a new font size from Android's settings straight away. The PC name,
   the wordmark and the selected game used to keep the old size until you opened the screen again.
   Checked by tests, not yet tried on a device.

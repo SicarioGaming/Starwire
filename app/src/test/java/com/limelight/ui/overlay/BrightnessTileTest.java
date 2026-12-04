@@ -62,6 +62,8 @@ public class BrightnessTileTest {
                 }));
         menu.show();
         shadowOf(Looper.getMainLooper()).idle();
+        // What the show() told the listener isn't the action under test
+        events.clear();
     }
 
     private String label(int resId) {

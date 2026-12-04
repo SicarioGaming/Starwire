@@ -983,4 +983,6 @@
     <string name="credit_apollo_sunshine">The hosts Vibepollo is built on</string>
     <string name="credit_claude_code">Writing the Starwire code, ports, redesign and tests</string>
     <string name="credit_rea">Reverse-engineering and analysis</string>
+    <string name="title_checkbox_show_client_cursor">Show stream cursor</string>
+    <string name="summary_checkbox_show_client_cursor">Draw a cursor over the stream while the pointer is captured, for hosts whose own cursor never appears in the video.</string>
 </resources>

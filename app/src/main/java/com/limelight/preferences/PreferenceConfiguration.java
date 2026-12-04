@@ -314,6 +314,7 @@ public class PreferenceConfiguration {
     public boolean pinchToZoom; // pinch-to-zoom anytime (Moonlit Artemis)
     // PC cursor in the video: HIDE_CURSOR_* (Vibepollo's Ctrl+Alt+Shift+N toggle)
     public int hideCursorMode;
+    public boolean showClientCursor;
     public static final int HIDE_CURSOR_NEVER = 0;
     public static final int HIDE_CURSOR_WHILE_TOUCHING = 1;
     public static final int HIDE_CURSOR_ALWAYS = 2;
@@ -677,6 +678,7 @@ public class PreferenceConfiguration {
 
     // Starwire options that App Settings can also set per game, by their global setting's key
     static final String HIDE_CURSOR_MODE_PREF_STRING = "hide_cursor_mode";
+    private static final String SHOW_CLIENT_CURSOR_PREF_STRING = "checkbox_show_client_cursor";
     static final String AUDIO_HAPTICS_PREF_STRING = "list_audio_haptics";
     static final String[] GAME_OPTION_KEYS = {
             VIDEO_FORMAT_PREF_STRING, VSYNC_MODE_PREF_STRING, SYNC_LFR_PREF_STRING,
@@ -1005,6 +1007,7 @@ public class PreferenceConfiguration {
         config.touchscreenTrackpad = prefs.getBoolean(TOUCHSCREEN_TRACKPAD_PREF_STRING, DEFAULT_TOUCHSCREEN_TRACKPAD);
         config.enableLatencyToast = prefs.getBoolean(LATENCY_TOAST_PREF_STRING, DEFAULT_LATENCY_TOAST);
         config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE);
+        config.showClientCursor = prefs.getBoolean(SHOW_CLIENT_CURSOR_PREF_STRING, false);
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
         config.reduceRefreshRate = prefs.getBoolean(REDUCE_REFRESH_RATE_PREF_STRING, DEFAULT_REDUCE_REFRESH_RATE);
         config.actualDisplayRefreshRate = prefs.getString(ACTUAL_DISPLAY_REFRESH_RATE_PREF_STRING, DEFAULT_ACTUAL_DISPLAY_REFRESH_RATE);
